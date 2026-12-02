@@ -17,7 +17,7 @@ const (
 	bufferHalfFull = 32
 )
 
-// C library's SJ_VERSION is version 0.5.8
+// C library's SJ_VERSION is version 0.5.9
 
 // the rate the chip makes samples at, measured from the images of its tones on
 // two units (8039 and 8013 Hz; the manual says 8192). the chip's own arithmetic
@@ -1783,7 +1783,7 @@ func (sj *SpeakJet) playAllophone(idx int) {
 	sj.afterPause = false
 	sj.afterReset = false
 	// 0.5.4: a vowel straight after a voiced stop or a nasal has no long second period
-	sj.vafter = !wasPause && sj.prevCode >= 128 && (allophones[sj.prevCode-128].kind == kVStop || (sj.prevCode >= 140 && sj.prevCode <= 144))
+	sj.vafter = !wasPause && sj.prevCode >= 128 && sj.prevCode <= 199 && (allophones[sj.prevCode-128].kind == kVStop || (sj.prevCode >= 140 && sj.prevCode <= 144))
 	nasalRampOn := sj.rampSeg >= 0
 	// an unvoiced fricative starts and stops at once (HE HO WH FF SE SO SH TH, both units, background allowed for: rise
 	// and fall 0-4 ms, median 2, where the vowels' 35 ms ramp gave 22-38)
