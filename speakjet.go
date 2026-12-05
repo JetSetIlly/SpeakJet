@@ -17,7 +17,7 @@ const (
 	bufferHalfFull = 32
 )
 
-// C library's SJ_VERSION is version 0.5.9
+// C library's SJ_VERSION is version 0.5.10
 
 // the rate the chip makes samples at, measured from the images of its tones on
 // two units (8039 and 8013 Hz; the manual says 8192). the chip's own arithmetic
@@ -288,6 +288,7 @@ type SpeakJet struct {
 	copyOf          int     // which allophone
 	last            frame   // where the voice is, for transitions into the next sound
 	sounding        bool
+	idle            int // ticks the chip has been silent with nothing to play (2026-12-05)
 
 	// synthesizer state
 	period, ptick int
@@ -789,6 +790,7 @@ func (sj *SpeakJet) start(effect bool) {
 		sj.stotal += sj.seg[i].ticks
 	}
 	sj.sounding = sj.nseg > 0
+	sj.idle = 0
 	// the MSA drives the synthesizer itself and leaves the oscillator volumes at 0 (manual: its pauses ramp them out)
 	for k := 11; k <= 15; k++ {
 		sj.reg[k] = 0
@@ -2545,15 +2547,59 @@ func (sj *SpeakJet) scpSample() float64 {
 }
 
 // one chip sample
+// the chip has been idle (silent, nothing to play) for 70 ms: the sound before is forgotten, as a pause of 70 ms lets the
+// formants go (playPause), and the next sound starts as the first after power-on does
+func (sj *SpeakJet) forgetContext() {
+	sj.fhold = [3]float32{}
+	sj.prevCode = -1
+	sj.prevSlow = false
+	sj.joined = false
+	sj.afterPause = false
+	sj.paused = false
+	sj.lastNGE, sj.afterVelar, sj.afterVstop, sj.afterVelar2, sj.afterKVelar, sj.lastNasal = false, false, false, false, false, false
+	sj.xon = false
+}
+
 func (sj *SpeakJet) chipSample() float64 {
 	if !sj.sounding {
 		sj.nextCommand()
 	}
 	if !sj.sounding {
+		// idle (2026-12-05): the voice has stopped, so the next sound starts from silence, not from the last voiced frame.
+		// Without this the AtariVox test ROM's second "testing", seconds after its first, opened on a 10 ms voiced fade of
+		// "three"'s IY into TT's closure, with the burst 15 dB down: "resting". The first tick of idleness clears the voice
+		// (the formants hold, as through a short pause); 70 ms of it forgets the sound before
+		sj.last.a = [nTone]float32{}
+		sj.last.na = 0
+		if sj.idle < ticks(70.0) {
+			sj.idle++
+			if sj.idle == ticks(70.0) {
+				sj.forgetContext()
+			}
+		}
+		// the voice has stopped, as on an unvoiced tick (held, a vowel starting the next phrase kept the pulse count of the
+		// one that ended the last and lost its long second period)
+		sj.ptick = 0
+		sj.vstarted = false
+		sj.vcount = 0
+		sj.venv = 1.0
 		if sj.scpAudible() {
 			return sj.scpSample()
 		}
-		return 0.0
+		// and the output stage runs on through the silence: the 40 Hz high-pass rings down (held, its state stepped into
+		// the next sound at -60 dB), the bed follows the silent output and its peak hold decays as it does under sound
+		pole := bedPole
+		if sj.effect {
+			pole = fxBedPole
+		}
+		sj.bed += pole * (0.0 - sj.vprev - sj.bed)
+		sj.vprev = 0.0
+		sj.bedhold *= 0.993770
+		sj.nz = [2]float64{} // the noise filters, fed nothing, have rung down
+		sj.nz2 = [2]float64{}
+		sj.nhp = [4]float64{}
+		sj.fxhpz *= math.Exp(-2.0 * math.Pi * fxOutHP / rate)
+		return -sj.fxhpz
 	}
 	if !sj.read && sj.copies == 0 && sj.peek(0) >= 128 { // sounds only: no recording shows a pause reading ahead
 		fade := sj.seg[sj.nseg-1].flags&fxFade != 0
